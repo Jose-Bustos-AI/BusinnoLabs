@@ -1,0 +1,104 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:15-alpine
+    container_name: businnovalabs_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: businnovalabs
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docs/sql:/docker-entrypoint-initdb.d
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis (optional - for session storage and caching)
+  redis:
+    image: redis:7-alpine
+    container_name: businnovalabs_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # Main Application
+  app:
+    build: .
+    container_name: businnovalabs_app
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://postgres:postgres@db:5432/businnovalabs
+      REDIS_URL: redis://redis:6379
+      # Override these in .env or docker-compose.override.yml
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET}
+      VITE_STRIPE_PUBLIC_KEY: ${VITE_STRIPE_PUBLIC_KEY}
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY}
+      SESSION_SECRET: ${SESSION_SECRET}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:5000}
+    volumes:
+      - attached_assets:/app/attached_assets
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:5000/api/products', (res) => process.exit(res.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Database migrations (init container)
+  migrate:
+    build: .
+    container_name: businnovalabs_migrate
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/businnovalabs
+    command: |
+      sh -c "
+        echo 'Waiting for database...'
+        while ! pg_isready -h db -p 5432 -U postgres; do
+          sleep 2
+        done
+        echo 'Running database migrations...'
+        npm run db:push
+        echo 'Loading seed data...'
+        npm run db:seed || true
+        echo 'Database setup completed!'
+      "
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  attached_assets:
+    driver: local
+
+networks:
+  default:
+    name: businnovalabs_network

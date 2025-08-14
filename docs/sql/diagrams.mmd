@@ -1,0 +1,120 @@
+erDiagram
+    %% Businnovalabs Database Schema
+    %% Generated: 2025-01-12
+
+    users {
+        text id PK "gen_random_uuid()::text"
+        text email UK "UNIQUE NOT NULL"
+        text password_hash "NOT NULL"
+        text name "nullable"
+        boolean is_admin "DEFAULT false"
+        boolean email_verified "DEFAULT false"
+        timestamp email_verified_at "nullable"
+        text stripe_customer_id "nullable"
+        timestamp created_at "DEFAULT now()"
+        timestamp updated_at "DEFAULT now()"
+    }
+
+    products {
+        text id PK "gen_random_uuid()::text"
+        text title "NOT NULL"
+        text slug UK "UNIQUE NOT NULL"
+        text short_description "nullable"
+        text description "nullable"
+        decimal price "NOT NULL CHECK (price > 0)"
+        text image_url "nullable"
+        text video_url "nullable"
+        text_array tags "DEFAULT '{}'"
+        text_array technologies "DEFAULT '{}'"
+        text_array features "DEFAULT '{}'"
+        jsonb metadata_json "DEFAULT '{}'"
+        boolean is_active "DEFAULT true"
+        timestamp created_at "DEFAULT now()"
+        timestamp updated_at "DEFAULT now()"
+    }
+
+    purchases {
+        text id PK "gen_random_uuid()::text"
+        text user_id FK "NOT NULL"
+        text product_id FK "NOT NULL"
+        decimal amount "NOT NULL"
+        text currency "DEFAULT 'EUR'"
+        text status "DEFAULT 'pending'"
+        text payment_intent_id "nullable"
+        text provider "DEFAULT 'stripe'"
+        text provider_ref "nullable"
+        jsonb metadata_json "DEFAULT '{}'"
+        timestamp created_at "DEFAULT now()"
+        timestamp updated_at "DEFAULT now()"
+    }
+
+    product_blocks {
+        text id PK "gen_random_uuid()::text"
+        text product_id FK "NOT NULL"
+        text kind "NOT NULL"
+        text title "NOT NULL"
+        text subtitle "nullable"
+        text body_md "nullable"
+        text url "nullable"
+        jsonb meta_json "DEFAULT '{}'"
+        integer sort_order "DEFAULT 1"
+        boolean is_private "DEFAULT false"
+        timestamp created_at "DEFAULT now()"
+        timestamp updated_at "DEFAULT now()"
+    }
+
+    download_links {
+        text id PK "gen_random_uuid()::text"
+        text user_id FK "NOT NULL"
+        text product_id FK "NOT NULL"
+        text asset_id FK "nullable"
+        text token UK "UNIQUE NOT NULL"
+        timestamp expires_at "NOT NULL"
+        integer max_uses "DEFAULT 1"
+        integer current_uses "DEFAULT 0"
+        timestamp created_at "DEFAULT now()"
+        timestamp last_used_at "nullable"
+    }
+
+    email_verifications {
+        text id PK "gen_random_uuid()::text"
+        text user_id FK "NOT NULL"
+        text token UK "UNIQUE NOT NULL"
+        timestamp expires_at "NOT NULL"
+        timestamp created_at "DEFAULT now()"
+        timestamp verified_at "nullable"
+    }
+
+    auth_attempts {
+        text id PK "gen_random_uuid()::text"
+        text user_id FK "nullable"
+        text email "nullable"
+        text type "NOT NULL"
+        boolean success "DEFAULT false"
+        text ip_address "nullable"
+        text user_agent "nullable"
+        jsonb metadata_json "DEFAULT '{}'"
+        timestamp created_at "DEFAULT now()"
+    }
+
+    %% Relationships
+    users ||--o{ purchases : "user_id"
+    users ||--o{ download_links : "user_id"
+    users ||--o{ email_verifications : "user_id"
+    users ||--o{ auth_attempts : "user_id"
+
+    products ||--o{ purchases : "product_id"
+    products ||--o{ product_blocks : "product_id"
+    products ||--o{ download_links : "product_id"
+
+    product_blocks ||--o{ download_links : "asset_id"
+
+    %% Constraints and Business Rules
+    %%
+    %% purchases: UNIQUE(user_id, product_id) - One purchase per user-product
+    %% purchases: status IN ('pending', 'completed', 'failed', 'refunded')
+    %% product_blocks: kind IN ('hero_video', 'video', 'text', 'doc', 'repo', 'download', 'faq', 'requirements', 'changelog', 'quick_links')
+    %% download_links: expires_at > created_at
+    %% download_links: current_uses <= max_uses
+    %% email_verifications: expires_at > created_at
+    %% auth_attempts: type IN ('login', 'register', 'logout', 'email_verification_required', etc.)

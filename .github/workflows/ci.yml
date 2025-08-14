@@ -1,0 +1,298 @@
+name: CI - Businnovalabs
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  lint-and-typecheck:
+    name: 🔍 Lint & Type Check
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        
+    - name: Install dependencies
+      run: npm ci
+      
+    - name: Run ESLint
+      run: npm run lint
+      
+    - name: Run TypeScript type check
+      run: npm run type-check
+      
+    - name: Check formatting
+      run: npm run format -- --check
+
+  build:
+    name: 🏗️ Build Application
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        
+    - name: Install dependencies
+      run: npm ci
+      
+    - name: Build application
+      run: npm run build
+      env:
+        # Dummy environment variables for build
+        DATABASE_URL: postgres://dummy:dummy@localhost:5432/dummy
+        STRIPE_SECRET_KEY: sk_test_dummy
+        VITE_STRIPE_PUBLIC_KEY: pk_test_dummy
+        STRIPE_WEBHOOK_SECRET: whsec_dummy
+        SESSION_SECRET: dummy-secret-key-for-ci-32-chars-min
+        SENDGRID_API_KEY: SG.dummy
+        APP_BASE_URL: http://localhost:5000
+        
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: build-files
+        path: |
+          dist/
+          client/dist/
+        retention-days: 7
+
+  database-check:
+    name: 🗄️ Database Schema Check
+    runs-on: ubuntu-latest
+    
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: businnovalabs_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        
+    - name: Install dependencies
+      run: npm ci
+      
+    - name: Test database schema
+      run: |
+        psql "postgres://postgres:postgres@localhost:5432/businnovalabs_test" -f docs/sql/schema.sql
+        echo "✅ Schema applied successfully"
+      
+    - name: Test seed data
+      run: |
+        psql "postgres://postgres:postgres@localhost:5432/businnovalabs_test" -f docs/sql/seed.sql
+        echo "✅ Seed data loaded successfully"
+        
+    - name: Verify data integrity
+      run: |
+        RESULT=$(psql "postgres://postgres:postgres@localhost:5432/businnovalabs_test" -t -c "
+          SELECT 
+            (SELECT COUNT(*) FROM users) as users,
+            (SELECT COUNT(*) FROM products WHERE is_active = true) as products,
+            (SELECT COUNT(*) FROM product_blocks) as blocks;
+        ")
+        echo "Data verification result: $RESULT"
+        
+    - name: Test migrations (dry run)
+      run: |
+        # Test that Drizzle can connect and generate migrations
+        npm run db:generate
+        echo "✅ Migration generation successful"
+      env:
+        DATABASE_URL: postgres://postgres:postgres@localhost:5432/businnovalabs_test
+
+  security-check:
+    name: 🔒 Security Check
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        
+    - name: Install dependencies
+      run: npm ci
+      
+    - name: Run npm audit
+      run: npm audit --audit-level=high
+      
+    - name: Check for hardcoded secrets
+      run: |
+        echo "🔍 Checking for hardcoded secrets..."
+        
+        # Check for Stripe live keys (should never be in code)
+        if grep -r "sk_live_\|pk_live_" --exclude-dir=node_modules --exclude-dir=.git .; then
+          echo "❌ Found Stripe LIVE keys in code!"
+          exit 1
+        fi
+        
+        # Check for hardcoded database URLs
+        if grep -r "postgres://.*@.*:" --exclude-dir=node_modules --exclude-dir=.git --exclude="*.md" --exclude="*.example" .; then
+          echo "⚠️  Found potential hardcoded database URLs"
+        fi
+        
+        # Check for API keys
+        if grep -r "SG\.[A-Za-z0-9]" --exclude-dir=node_modules --exclude-dir=.git --exclude="*.md" --exclude="*.example" .; then
+          echo "⚠️  Found potential SendGrid API keys"
+        fi
+        
+        echo "✅ Security check completed"
+
+  documentation-check:
+    name: 📚 Documentation Check
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Check required documentation
+      run: |
+        echo "📋 Checking documentation completeness..."
+        
+        DOCS_REQUIRED=(
+          "README.md"
+          ".env.example"
+          "docs/README_PROJECT.md"
+          "docs/SETUP_LOCAL.md"
+          "docs/ENV_VARS.md"
+          "docs/DB_SCHEMA.md"
+          "docs/CONTENT_MODEL.md"
+          "docs/ADMIN.md"
+          "docs/QA_SMOKE.md"
+          "docs/sql/schema.sql"
+          "docs/sql/seed.sql"
+        )
+        
+        MISSING_DOCS=()
+        for doc in "${DOCS_REQUIRED[@]}"; do
+          if [[ ! -f "$doc" ]]; then
+            MISSING_DOCS+=("$doc")
+          fi
+        done
+        
+        if [[ ${#MISSING_DOCS[@]} -gt 0 ]]; then
+          echo "❌ Missing required documentation:"
+          printf '  - %s\n' "${MISSING_DOCS[@]}"
+          exit 1
+        fi
+        
+        echo "✅ All required documentation present"
+        
+    - name: Validate .env.example
+      run: |
+        echo "🔧 Validating .env.example..."
+        
+        REQUIRED_VARS=(
+          "NODE_ENV"
+          "DATABASE_URL" 
+          "STRIPE_SECRET_KEY"
+          "STRIPE_WEBHOOK_SECRET"
+          "VITE_STRIPE_PUBLIC_KEY"
+          "SESSION_SECRET"
+          "APP_BASE_URL"
+        )
+        
+        MISSING_VARS=()
+        for var in "${REQUIRED_VARS[@]}"; do
+          if ! grep -q "^$var=" .env.example; then
+            MISSING_VARS+=("$var")
+          fi
+        done
+        
+        if [[ ${#MISSING_VARS[@]} -gt 0 ]]; then
+          echo "❌ Missing environment variables in .env.example:"
+          printf '  - %s\n' "${MISSING_VARS[@]}"
+          exit 1
+        fi
+        
+        echo "✅ .env.example validation passed"
+
+  summary:
+    name: 📊 CI Summary
+    runs-on: ubuntu-latest
+    needs: [lint-and-typecheck, build, database-check, security-check, documentation-check]
+    if: always()
+    
+    steps:
+    - name: Check overall status
+      run: |
+        echo "🎯 CI Pipeline Summary"
+        echo "======================"
+        
+        if [[ "${{ needs.lint-and-typecheck.result }}" == "success" ]]; then
+          echo "✅ Lint & Type Check: PASSED"
+        else
+          echo "❌ Lint & Type Check: FAILED"
+        fi
+        
+        if [[ "${{ needs.build.result }}" == "success" ]]; then
+          echo "✅ Build: PASSED"
+        else
+          echo "❌ Build: FAILED"  
+        fi
+        
+        if [[ "${{ needs.database-check.result }}" == "success" ]]; then
+          echo "✅ Database Check: PASSED"
+        else
+          echo "❌ Database Check: FAILED"
+        fi
+        
+        if [[ "${{ needs.security-check.result }}" == "success" ]]; then
+          echo "✅ Security Check: PASSED"
+        else
+          echo "❌ Security Check: FAILED"
+        fi
+        
+        if [[ "${{ needs.documentation-check.result }}" == "success" ]]; then
+          echo "✅ Documentation: PASSED"
+        else
+          echo "❌ Documentation: FAILED"
+        fi
+        
+        # Fail if any critical job failed
+        if [[ "${{ needs.lint-and-typecheck.result }}" == "failure" || 
+              "${{ needs.build.result }}" == "failure" ||
+              "${{ needs.database-check.result }}" == "failure" ]]; then
+          echo ""
+          echo "❌ CI Pipeline: FAILED"
+          exit 1
+        fi
+        
+        echo ""
+        echo "🎉 CI Pipeline: SUCCESS"
